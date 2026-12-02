@@ -137,6 +137,8 @@ const STR = {
     moveFromOverspent: "This category is already overspent — moving money out of it frees nothing, it only makes it worse. Cover it from another category or from Ready to assign.",
     coverOverspend: "Cover overspend",
     ok: "OK",
+    putMoney: "Add money", takeMoney: "Take money", putMoneyIn: "Add money to {x}", takeMoneyFrom: "Take money from {x}",
+    monthTx: "Transactions · {m}", noMonthTx: "No transactions this month.",
     expenseKind: "Expense", incomeKind: "Income", adjustment: "Adjustment", increase: "Increase", decrease: "Decrease",
     accCash: "Cash", accChecking: "Current account", accSavings: "Savings account", accCard: "Credit card",
     accInvest: "Investments", accLoan: "Loan", accountType: "Account type",
@@ -241,6 +243,8 @@ const STR = {
     moveFromOverspent: "Αυτή η κατηγορία είναι ήδη εκτός budget — η μετακίνηση από εδώ δεν ελευθερώνει χρήματα, την κάνει χειρότερη. Κάλυψέ την από άλλη κατηγορία ή από το «Για μοίρασμα».",
     coverOverspend: "Κάλυψη υπέρβασης",
     ok: "Εντάξει",
+    putMoney: "Βάλε χρήματα", takeMoney: "Πάρε χρήματα", putMoneyIn: "Βάλε χρήματα σε «{x}»", takeMoneyFrom: "Πάρε χρήματα από «{x}»",
+    monthTx: "Κινήσεις · {m}", noMonthTx: "Καμία κίνηση αυτόν τον μήνα.",
     expenseKind: "Έξοδο", incomeKind: "Έσοδο", adjustment: "Προσαρμογή", increase: "Αύξηση", decrease: "Μείωση",
     accCash: "Μετρητά", accChecking: "Τρεχούμενος", accSavings: "Ταμιευτήριο", accCard: "Πιστωτική κάρτα",
     accInvest: "Επενδύσεις", accLoan: "Δάνειο", accountType: "Τύπος λογαριασμού",
@@ -1166,7 +1170,8 @@ function AppInner() {
 
         {/* modals */}
         {modal?.type === "tx" && (
-          <TxSheet t={t} state={state} balances={calc.balances} initial={modal.tx} presetCat={modal.presetCat} presetTo={modal.presetTo} presetKind={modal.kind}
+          <TxSheet t={t} lang={lang} state={state} balances={calc.balances} initial={modal.tx} presetCat={modal.presetCat} presetTo={modal.presetTo} presetKind={modal.kind}
+            dispMonth={dispMonth}
             onClose={() => setModal(modal.back || null)}
             onSave={(tx) => {
               if (modal.tx) editTx(modal.tx.id, tx);
@@ -1176,9 +1181,9 @@ function AppInner() {
                   : tx.kind === "income" ? { kind: "income", amount: tx.amount } : null;
                 if (fb) setCatFeedback({ ...fb, tx: { ...tx, id } });
               }
-              setModal(null);
+              setModal(modal.tx ? modal.back || null : null);   // an edit opened from a category goes back to it
             }}
-            onDelete={modal.tx ? () => { delTx(modal.tx.id); setModal(null); } : null} />
+            onDelete={modal.tx ? () => { delTx(modal.tx.id); setModal(modal.back || null); } : null} />
         )}
         {modal?.type === "assign" && (() => {
           const cat = state.categories.find((c) => c.id === modal.catId);
@@ -1190,13 +1195,21 @@ function AppInner() {
               onSetAmount={(amt, scope) => setAssignments([{ catId: cat.id, amount: amt }], scope)}
               onSetGoal={(goal) => setCatGoal(cat.id, goal)}
               onMove={(preset) => setModal({ type: "move", ...preset, back: modal })}
-              onNewTx={() => setModal(cat.cardId ? { type: "tx", tx: null, presetTo: cat.cardId, back: modal } : { type: "tx", tx: null, presetCat: cat.id })} />
+              onNewTx={() => setModal(cat.cardId ? { type: "tx", tx: null, presetTo: cat.cardId, back: modal } : { type: "tx", tx: null, presetCat: cat.id })}
+              txs={cat.cardId ? null : state.transactions.filter((x) => x.categoryId === cat.id && monthKey(x.date) === dispMonth).sort((a, b) => b.date.localeCompare(a.date))}
+              accName={accName}
+              onEditTx={(tx) => setModal({ type: "tx", tx, back: modal })} />
           );
         })()}
         {modal?.type === "move" && (
           <MoveSheet t={t} groupsView={groupsView} calc={calc} preset={modal}
             onClose={() => setModal(modal.back || null)}
-            onMove={(from, to, amt) => { moveMoney(from, to, amt); flash(`${t("moved")} ${money(amt)}`); setModal(modal.back || null); }} />
+            onMove={(from, to, amt) => {
+              moveMoney(from, to, amt);
+              const nm = (id) => (id === RTA ? t("readyToAssign") : catName(id));
+              flash(`${t("moved")} ${money(amt)}: ${nm(from)} → ${nm(to)}`);
+              setModal(modal.back || null);
+            }} />
         )}
         {modal?.type === "targets" && (
           <TargetsSheet t={t} lang={lang} groupsView={groupsView} calc={calc} dispMonth={dispMonth}
@@ -1980,7 +1993,16 @@ function MoreScreen({ t, lang, state, due, onEnterSchedule, onDelSchedule, onNew
 /* ===================== Transaction sheet ======================== */
 // Expense / income / transfer between accounts. Opening balances and adjustments
 // (made by «Συμφωνία») open here too, with just an amount that goes up or down.
-function TxSheet({ t, state, balances, initial, presetCat, presetTo, presetKind, onClose, onSave, onDelete }) {
+// A new entry is dated in the month on screen: today in the current month, the last day of a past
+// month, the 1st of a future one.
+function defaultTxDate(dispMonth) {
+  const now = curMonth();
+  if (!dispMonth || dispMonth === now) return todayISO();
+  if (dispMonth < now) { const [y, m] = dispMonth.split("-").map(Number); return fmtLocal(new Date(y, m, 0)); }
+  return `${dispMonth}-01`;
+}
+
+function TxSheet({ t, lang, state, balances, initial, presetCat, presetTo, presetKind, dispMonth, onClose, onSave, onDelete }) {
   const accounts = state.accounts;
   const budgetAccs = accounts.filter(isOnBudget);
   const incomeAccs = budgetAccs.filter((a) => a.type !== "card");
@@ -2008,7 +2030,7 @@ function TxSheet({ t, state, balances, initial, presetCat, presetTo, presetKind,
   });
   const [payee, setPayee] = useState(initial?.payee || "");
   const [memo, setMemo] = useState(initial?.memo || "");
-  const [date, setDate] = useState(initial?.date || todayISO());
+  const [date, setDate] = useState(initial?.date || defaultTxDate(dispMonth));
 
   // the account list depends on the kind; keep the chosen one when it fits, else the default
   const accList = kind === "income" ? incomeAccs : kind === "expense" ? budgetAccs : accounts;
@@ -2045,7 +2067,9 @@ function TxSheet({ t, state, balances, initial, presetCat, presetTo, presetKind,
     </select>
   );
 
-  const title = balanceTx ? t(firstKind === "start" ? "startingBalance" : "adjustment") : initial ? t("editTransaction") : t("newTransaction");
+  const title = balanceTx ? t(firstKind === "start" ? "startingBalance" : "adjustment") : initial ? t("editTransaction")
+    // a new entry outside the current month says which month it goes to
+    : monthKey(date) !== curMonth() && date ? `${t("newTransaction")} · ${monthLabel(monthKey(date), lang)}` : t("newTransaction");
   return (
     <Sheet title={title} onClose={onClose} t={t}>
       {balanceTx ? (
@@ -2110,7 +2134,7 @@ function TxSheet({ t, state, balances, initial, presetCat, presetTo, presetKind,
 }
 
 /* ======================== Assign sheet ========================== */
-function AssignSheet({ t, cat, isGoal: isGoalCat, info, dispMonth, lang, onClose, onAssign, onSetAmount, onSetGoal, onMove, onNewTx }) {
+function AssignSheet({ t, cat, isGoal: isGoalCat, info, dispMonth, lang, onClose, onAssign, onSetAmount, onSetGoal, onMove, onNewTx, txs, accName, onEditTx }) {
   // mode "set": type this month's total (regular categories). "add" / "sub": type an amount to add or
   // take away, this month only, like YNAB's + / − on the number pad. «Στόχοι» and card payment
   // categories keep their balance, so they only add or take away.
@@ -2185,6 +2209,21 @@ function AssignSheet({ t, cat, isGoal: isGoalCat, info, dispMonth, lang, onClose
         </>
       )}
 
+      {isGoalCat ? (
+        // «Στόχοι»: money only goes in or out through a move that names where it comes from / goes to
+        <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+          <div style={{ flex: 1 }}>
+            <PrimaryBtn onClick={() => { commit(); onMove({ fromId: RTA, toId: cat.id, amount: overspend || undefined, title: t("putMoneyIn").replace("{x}", cat.name) }); }}>
+              <Plus size={18} />{t("putMoney")}
+            </PrimaryBtn>
+          </div>
+          <div style={{ flex: 1 }}>
+            <PrimaryBtn color={C.gold} disabled={info.available <= 0.005} onClick={() => { commit(); onMove({ fromId: cat.id, toId: RTA, title: t("takeMoneyFrom").replace("{x}", cat.name) }); }}>
+              <ArrowUpRight size={18} />{t("takeMoney")}
+            </PrimaryBtn>
+          </div>
+        </div>
+      ) : (<>
       <Field label={mode === "set" ? `${t("assignedThisMonth")} · ${monthLabel(dispMonth, lang)} (€)` : `${mode === "add" ? t("addMoney") : t("removeMoney")} (€)`}>
         <div style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
           {pm("sub", t("removeMoney"))}
@@ -2203,8 +2242,9 @@ function AssignSheet({ t, cat, isGoal: isGoalCat, info, dispMonth, lang, onClose
         <Segmented value={scope} onChange={(v) => { setScope(v); setDirty(true); }}
           options={[["month", t("scopeMonth")], ["forward", t("scopeForward")]]} />
       )}
+      </>)}
 
-      {overspend > 0.005 && (
+      {overspend > 0.005 && !isGoalCat && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 14 }}>
           <Chip onClick={() => apply(round2(info.assigned + overspend))} color={C.clay} bg={C.claySoft}>
             {t("coverOverspend")} +{money(overspend)}
@@ -2219,12 +2259,48 @@ function AssignSheet({ t, cat, isGoal: isGoalCat, info, dispMonth, lang, onClose
         <GhostBtn color={C.ink} onClick={() => { commit(); onNewTx(); }}>
           <Receipt size={16} />{info.isCard ? t("payCard") : t("newTransaction")}
         </GhostBtn>
-        <GhostBtn color={C.ink} onClick={() => { commit(); onMove(info.available > 0.005 ? { fromId: cat.id } : { toId: cat.id }); }}>
-          <ArrowLeftRight size={16} />{t("move")}
-        </GhostBtn>
+        {!isGoalCat && (
+          <GhostBtn color={C.ink} onClick={() => { commit(); onMove(info.available > 0.005 ? { fromId: cat.id } : { toId: cat.id }); }}>
+            <ArrowLeftRight size={16} />{t("move")}
+          </GhostBtn>
+        )}
       </div>
 
       <PrimaryBtn onClick={() => { commit(); onClose(); }}><Check size={18} />{t("save")}</PrimaryBtn>
+
+      {/* this month's entries of the category — tap one to fix it */}
+      {txs && (
+        <div style={{ marginTop: 20 }}>
+          <div style={{ font: "600 12px 'Commissioner',sans-serif", color: C.muted, textTransform: "uppercase", letterSpacing: ".05em", margin: "0 4px 8px" }}>
+            {t("monthTx").replace("{m}", monthLabel(dispMonth, lang))}
+          </div>
+          {txs.length === 0 ? (
+            <div style={{ font: "500 13px 'Commissioner',sans-serif", color: C.muted, margin: "0 4px" }}>{t("noMonthTx")}</div>
+          ) : (
+            <div style={{ background: C.card, borderRadius: 14, overflow: "hidden", border: `1px solid ${C.line}` }}>
+              {txs.map((x, i) => (
+                <button key={x.id} onClick={() => { commit(); onEditTx(x); }} style={{
+                  width: "100%", textAlign: "left", background: "transparent", border: "none", cursor: "pointer",
+                  borderTop: i ? `1px solid ${C.line}` : "none", padding: "11px 14px",
+                  display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
+                }}>
+                  <span style={{ minWidth: 0 }}>
+                    <span style={{ display: "block", font: "600 14px 'Commissioner',sans-serif", color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {x.payee || x.memo || (x.amount < 0 ? t("outflow") : t("inflow"))}
+                    </span>
+                    <span style={{ display: "block", font: "500 12px 'Commissioner',sans-serif", color: C.muted, marginTop: 2 }}>
+                      {new Date(x.date + "T00:00:00").toLocaleDateString(lang === "el" ? "el-GR" : "en-GB", { day: "numeric", month: "short" })} · {accName(x.accountId)}
+                    </span>
+                  </span>
+                  <span style={{ font: "700 14px 'Poppins',sans-serif", color: x.amount > 0 && txKind(x) !== "transfer" ? C.green : C.ink, flexShrink: 0 }}>
+                    {money(txKind(x) === "transfer" ? -x.amount : x.amount)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </Sheet>
   );
 }
@@ -2596,7 +2672,7 @@ function MoveSheet({ t, groupsView, calc, preset, onClose, onMove }) {
     </>
   );
   return (
-    <Sheet title={t("moveMoney")} onClose={onClose} t={t}>
+    <Sheet title={preset.title || t("moveMoney")} onClose={onClose} t={t}>
       <Field label={t("from")}>
         <select value={fromId} onChange={(e) => setFromId(e.target.value)} style={selectStyle}>{options}</select>
       </Field>
